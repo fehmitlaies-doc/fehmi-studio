@@ -651,6 +651,29 @@ function calibrate() {
 }
 function cur() { return (P.rows || S.rows).find(r => r.id === P.ids[P.i]); }
 
+/* ---------- garde-son (22 nov. 2026) : 5 prises du 21 nov. sont arrivées SANS piste son (micro coupé entre deux prises).
+   Avant chaque prise : piste micro vivante, sinon on rouvre caméra + micro. Pendant : on mesure le niveau du micro.
+   Après : si le micro n'a rien capté, la prise est marquée « pas de son » et « Garder » demande confirmation. */
+const A = { ctx: null, an: null, src: null, buf: null, peak: 0, live: true };
+function micAlive() { const t = P.stream?.getAudioTracks?.() || []; return t.length > 0 && t.every(x => x.readyState === "live" && x.enabled && !x.muted); }
+function startMeter() {
+  A.peak = 0; A.live = micAlive();
+  try {
+    A.ctx = A.ctx || new (window.AudioContext || window.webkitAudioContext)(); A.ctx.resume?.();
+    try { A.src?.disconnect(); } catch {}
+    A.src = A.ctx.createMediaStreamSource(new MediaStream(P.stream.getAudioTracks()));
+    A.an = A.ctx.createAnalyser(); A.an.fftSize = 2048; A.buf = new Float32Array(A.an.fftSize); A.src.connect(A.an);
+  } catch { A.an = null; }
+}
+function meterTick() {
+  if (!A.an) return; A.an.getFloatTimeDomainData(A.buf);
+  for (let k = 0; k < A.buf.length; k++) { const v = Math.abs(A.buf[k]); if (v > A.peak) A.peak = v; }
+  if (!micAlive()) A.live = false;
+}
+function stopMeter() { try { A.src?.disconnect(); } catch {} A.src = null; A.an = null; }
+// pas de son = piste absente ou coupée, ou niveau jamais au-dessus du bruit de fond (≈ -54 dBFS) ; si l'analyse est impossible, on ne bloque pas
+function noSound() { return !(P.stream?.getAudioTracks?.().length) || !A.live || (A.an !== null && A.peak < 0.002); }
+
 /* ---------- incrustation : la vidéo est enregistrée depuis un canvas 1080×1920 qui ajoute l'accroche ---------- */
 const HOOK_MS = 3000;
 const C = { cv: null, x: null, raf: 0, t0: 0, hook: "", ar: false, on: false };
@@ -724,6 +747,8 @@ function scrollLoop(ts) {
     P.y = Math.min(max, P.y + P.speed * dt); t.style.transform = `translateY(${-P.y}px)`;
   }
   if (P.rec) {
+    meterTick();
+    if (!P.audio && Date.now() - P.t0 > 3000 && noSound() && !P.mute) { P.mute = true; toast("⚠️ Le micro ne capte rien : arrête et refais la prise.", 5000); }
     const s = Math.floor((Date.now() - P.t0) / 1000), mo = Math.round(P.bytes / 1048576), lim = MAX_BYTES / 1048576;
     $("#info").innerHTML = `<span class="dot"></span>${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}${P.audio ? "" : ` · ${mo}/${Math.round(lim)} Mo`}`;
     $("#info").style.background = !P.audio && P.bytes > MAX_BYTES * 0.8 ? "rgba(200,90,0,.85)" : "";
@@ -750,6 +775,7 @@ $("#cam").addEventListener("loadedmetadata", () => camSide());
 $("#rec").onclick = async () => {
   if (P.rec) { P.rec.stop(); return; }
   if (!camSide()) { toast("Format paysage : tourne le téléphone à l'horizontale avant d'enregistrer.", 4000); return; }
+  if (!micAlive()) { toast("Micro coupé : je le rouvre…", 2500); if (!await openCam()) return; }
   await countdown();
   P.mime = pickMime(); P.chunks = []; P.bytes = 0; P.warned = false; P.full = false;
   const src = recStream(cur());
@@ -761,12 +787,15 @@ $("#rec").onclick = async () => {
   if (!P.audio && /opus|vp8|vp9|webm/i.test(P.mime)) toast("⚠️ Ce navigateur enregistre un son illisible sur iPhone : utilise Safari sur iPhone.", 6000);
   P.rec.ondataavailable = e => { if (e.data.size) { P.chunks.push(e.data); P.bytes += e.data.size; } };
   P.rec.onstop = () => {
+    meterTick(); P.silent = noSound(); stopMeter(); P.mute = false;
     stopCompose(); P.blob = new Blob(P.chunks, { type: P.mime }); P.rec = null; P.run = false;
+    if (P.silent) toast("⚠️ PAS DE SON dans cette prise : touche « Refaire ».", 7000);
     if (P.full) toast("Fichier plein (150 Mo) : garde cette prise, puis continue la MÊME partie à la phrase suivante.", 7000);
     $("#rec").classList.remove("on"); $("#info").hidden = true;
     const v = $("#play"); v.src = URL.createObjectURL(P.blob); v.style.display = "block"; $("#cam").style.display = "none";
     $("#prompt").style.display = "none"; $("#live").style.display = "none"; $("#review").style.display = "flex";
   };
+  startMeter();
   P.rec.start(1000); P.t0 = Date.now(); P.run = true; P.last = 0;
   $("#rec").classList.add("on"); $("#info").hidden = false;
 };
@@ -784,6 +813,7 @@ $("#sClose").onclick = () => { if (P.rec) P.rec.stop(); closeShoot(); };
 $("#rRedo").onclick = () => { P.blob = null; showTake(); };
 $("#rKeep").onclick = () => {
   const r = cur(); if (!r || !P.blob) return;
+  if (P.silent && !confirm("Cette prise semble SANS SON. La garder quand même ?")) return;
   if (P.audio && P.onKeep) { const blob = P.blob, mime = P.mime, fn = P.onKeep; P.blob = null; P.i = P.ids.length; closeShoot(); fn(blob, mime); return; }
   if (P.audio) { const blob = P.blob, mime = P.mime; P.blob = null; P.i = P.ids.length; closeShoot(); renderR7(r, { blob, mime }); return; }
   if (P.blob.size > MAX_BYTES) { toast("Vidéo trop lourde (> 150 Mo). Refais une prise plus courte."); return; }
