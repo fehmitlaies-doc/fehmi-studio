@@ -672,7 +672,9 @@ function meterTick() {
 }
 function stopMeter() { try { A.src?.disconnect(); } catch {} A.src = null; A.an = null; }
 // pas de son = piste absente ou coupée, ou niveau jamais au-dessus du bruit de fond (≈ -54 dBFS) ; si l'analyse est impossible, on ne bloque pas
-function noSound() { return !(P.stream?.getAudioTracks?.().length) || !A.live || (A.an !== null && A.peak < 0.002); }
+function noSound() { const meterOk = A.an !== null && A.ctx && A.ctx.state === "running"; return !(P.stream?.getAudioTracks?.().length) || !A.live || (meterOk && A.peak < 0.002); }
+// iPhone : le contexte audio doit être réveillé pendant le geste (avant le compte à rebours), sinon l'analyse lit des zéros
+function wakeAudio() { try { A.ctx = A.ctx || new (window.AudioContext || window.webkitAudioContext)(); A.ctx.resume?.(); } catch {} }
 
 /* ---------- incrustation : la vidéo est enregistrée depuis un canvas 1080×1920 qui ajoute l'accroche ---------- */
 const HOOK_MS = 3000;
@@ -775,7 +777,8 @@ $("#cam").addEventListener("loadedmetadata", () => camSide());
 $("#rec").onclick = async () => {
   if (P.rec) { P.rec.stop(); return; }
   if (!camSide()) { toast("Format paysage : tourne le téléphone à l'horizontale avant d'enregistrer.", 4000); return; }
-  if (!micAlive()) { toast("Micro coupé : je le rouvre…", 2500); if (!await openCam()) return; }
+  wakeAudio();
+  if (!micAlive()) { toast("Micro coupé : je le rouvre…", 2500); await openCam(); }
   await countdown();
   P.mime = pickMime(); P.chunks = []; P.bytes = 0; P.warned = false; P.full = false;
   const src = recStream(cur());
